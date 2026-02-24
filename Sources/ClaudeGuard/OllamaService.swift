@@ -3,7 +3,7 @@ import Foundation
 actor OllamaService {
     private let endpoint = URL(string: "http://localhost:11434/api/generate")!
     private let model = "llama3.2"
-    private let fallbackMessage = "（Ollama が利用できないため説明を取得できませんでした）"
+    private let fallbackMessage = "（Ollama の応答がありませんでした。`ollama serve` が起動しているか、`ollama pull llama3.2` でモデルを取得済みか確認してください）"
 
     func explain(command: String, cwd: String) async -> String {
         let prompt = """
@@ -24,7 +24,8 @@ actor OllamaService {
             return fallbackMessage
         }
 
-        var request = URLRequest(url: endpoint, timeoutInterval: 5.0)
+        // llama3.2 のローカル推論は 10〜20 秒かかるため余裕を持って 60 秒
+        var request = URLRequest(url: endpoint, timeoutInterval: 60.0)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = bodyData
