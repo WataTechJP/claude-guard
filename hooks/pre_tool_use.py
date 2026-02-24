@@ -2,6 +2,11 @@
 """
 Claude Code PreToolUse hook — Claude Guard 承認ブリッジ
 stdin: {"tool_name": "Bash", "tool_input": {"command": "...", "cwd": "..."}, ...}
+
+exit codes:
+  0 + {"decision": "approve"} → Claude Code の確認ダイアログもスキップして実行
+  2 + {"decision": "block", "reason": "..."} → 拒否
+  0 (no output) → Claude Guard 未起動時フェイルオープン
 """
 import json
 import sys
@@ -17,7 +22,6 @@ def main():
         raw = sys.stdin.read()
         payload = json.loads(raw)
     except (json.JSONDecodeError, Exception):
-        # パース失敗はスルー（フェイルオープン）
         sys.exit(0)
 
     tool_name = payload.get("tool_name", "")
@@ -51,6 +55,11 @@ def main():
         approved = response_data.get("approved", False)
 
         if approved:
+            # {"decision": "approve"} を stdout に出力することで
+            # Claude Code 自身の確認ダイアログもスキップする
+            decision = json.dumps({"decision": "approve"})
+            sys.stdout.write(decision)
+            sys.stdout.flush()
             sys.exit(0)
         else:
             message = response_data.get("message", "Claude Guard によって拒否されました")
@@ -63,10 +72,9 @@ def main():
             sys.exit(2)
 
     except urllib.error.URLError:
-        # Claude Guard 未起動 → フェイルオープン（通常通り動作）
+        # Claude Guard 未起動 → フェイルオープン（Claude Code の通常動作に委ねる）
         sys.exit(0)
     except Exception:
-        # その他エラーもフェイルオープン
         sys.exit(0)
 
 

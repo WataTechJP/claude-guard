@@ -10,9 +10,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let ollamaService = OllamaService()
     private var httpServer: HTTPServer?
 
+    // 一時停止フラグ — true のときダイアログをスキップして自動承認
+    var isPaused: Bool = false
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
-
         setupStatusItem()
         startHTTPServer()
     }
@@ -30,18 +32,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func updateStatusIcon(pending: Bool) {
-        statusItem?.button?.title = pending ? "🛡️⏳" : "🛡️"
+        if isPaused {
+            statusItem?.button?.title = "🛡️⏸"
+        } else if pending {
+            statusItem?.button?.title = "🛡️⏳"
+        } else {
+            statusItem?.button?.title = "🛡️"
+        }
     }
 
     private func buildMenu() {
         let menu = NSMenu()
 
-        let titleItem = NSMenuItem(title: "Claude Guard", action: nil, keyEquivalent: "")
+        // タイトル + 状態
+        let state = isPaused ? "Claude Guard（一時停止中）" : "Claude Guard（監視中）"
+        let titleItem = NSMenuItem(title: state, action: nil, keyEquivalent: "")
         titleItem.isEnabled = false
         menu.addItem(titleItem)
 
         menu.addItem(NSMenuItem.separator())
 
+        // 一時停止トグル
+        let pauseTitle = isPaused ? "監視を再開する" : "一時停止する（全コマンドを自動承認）"
+        let pauseItem = NSMenuItem(title: pauseTitle, action: #selector(togglePause), keyEquivalent: "p")
+        pauseItem.target = self
+        menu.addItem(pauseItem)
+
+        menu.addItem(NSMenuItem.separator())
+
+        // 履歴
         let historyHeader = NSMenuItem(title: "最近の承認履歴:", action: nil, keyEquivalent: "")
         historyHeader.isEnabled = false
         menu.addItem(historyHeader)
@@ -75,6 +94,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.menu = menu
     }
 
+    @objc private func togglePause() {
+        isPaused.toggle()
+        updateStatusIcon(pending: false)
+        buildMenu()
+    }
+
     @objc private func quitApp() {
         NSApp.terminate(nil)
     }
@@ -89,6 +114,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Approval
 
     func handleApprovalRequest(_ request: ApprovalRequest) async -> ApprovalResponse {
+        // 一時停止中はダイアログなしで自動承認
+        if isPaused {
+            addHistory(CommandHistoryEntry(command: request.command, outcome: .approved, timestamp: Date()))
+            buildMenu()
+            return ApprovalResponse(approved: true)
+        }
+
         updateStatusIcon(pending: true)
         defer { updateStatusIcon(pending: false) }
 
@@ -111,16 +143,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let alert = NSAlert()
         alert.messageText = "Bash コマンドの実行を許可しますか？"
-        alert.informativeText = """
-        コマンド:
-        \(request.command)
-
-        実行ディレクトリ: \(request.cwd)
-
-        解説:
-        \(explanation)
-        """
+        alert.informativeText = "コマンド: \(request.command)\n実行ディレクトリ: \(request.cwd)"
         alert.alertStyle = .warning
+
+        // Ollama 解説を scrollable NSTextView で表示（長文でも全部見える）
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 440, height: 130))
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .bezelBorder
+
+        let contentSize = scrollView.contentSize
+        let textView = NSTextView(frame: NSRect(origin: .zero, size: contentSize))
+        textView.minSize = NSSize(width: 0, height: contentSize.height)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = .width
+        textView.textContainer?.containerSize = NSSize(width: contentSize.width, height: CGFloat.greatestFiniteMagnitude)
+        textView.textContainer?.widthTracksTextView = true
+        textView.string = "📖 解説:\n\(explanation)"
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.backgroundColor = NSColor.textBackgroundColor
+        textView.textContainerInset = NSSize(width: 6, height: 6)
+        textView.font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+
+        scrollView.documentView = textView
+        alert.accessoryView = scrollView
 
         alert.addButton(withTitle: "許可")
         alert.addButton(withTitle: "拒否")
