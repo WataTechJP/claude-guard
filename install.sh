@@ -36,12 +36,12 @@ fi
 # ----------------------------------------
 log "Step 3: Ollama サーバーを起動してモデルを取得しています..."
 
-if ! pgrep -f "ollama serve" &>/dev/null; then
-    log "  Ollama サーバーをバックグラウンドで起動中..."
-    nohup ollama serve &>/tmp/ollama.log &
+if ! brew services info ollama 2>/dev/null | grep -q "running"; then
+    log "  Ollama をサービスとして起動中..."
+    brew services start ollama
     sleep 3
 else
-    log "  ✓ Ollama サーバーは既に起動中"
+    log "  ✓ Ollama サービスは既に起動中"
 fi
 
 # llama3.2 が未取得なら取得（初回は3〜5分かかります）
@@ -150,9 +150,9 @@ cat > "$PLIST_FILE" <<PLIST
     <key>KeepAlive</key>
     <true/>
     <key>StandardOutPath</key>
-    <string>/tmp/claudeguard.log</string>
+    <string>${HOME}/Library/Logs/ClaudeGuard/guard.log</string>
     <key>StandardErrorPath</key>
-    <string>/tmp/claudeguard.error.log</string>
+    <string>${HOME}/Library/Logs/ClaudeGuard/guard.log</string>
 </dict>
 </plist>
 PLIST

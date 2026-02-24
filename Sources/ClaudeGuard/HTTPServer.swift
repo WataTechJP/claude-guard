@@ -7,6 +7,16 @@ final class HTTPServer: @unchecked Sendable {
     private let requestQueue = DispatchQueue(label: "com.claudeguard.requests")
     private weak var appDelegate: AppDelegate?
 
+    /// ログ保存先: ~/Library/Logs/ClaudeGuard/guard.log
+    private let logPath: String = {
+        let dir = (NSHomeDirectory() as NSString)
+            .appendingPathComponent("Library/Logs/ClaudeGuard")
+        try? FileManager.default.createDirectory(
+            atPath: dir, withIntermediateDirectories: true, attributes: nil
+        )
+        return (dir as NSString).appendingPathComponent("guard.log")
+    }()
+
     init(appDelegate: AppDelegate) {
         self.appDelegate = appDelegate
     }
@@ -86,7 +96,6 @@ final class HTTPServer: @unchecked Sendable {
     // MARK: - Client handling
 
     private func handleClient(socket: Int32) {
-        // recv でリクエスト全体を読む
         var buffer = [UInt8](repeating: 0, count: 65536)
         let bytesRead = recv(socket, &buffer, buffer.count, 0)
         defer { close(socket) }
@@ -94,8 +103,19 @@ final class HTTPServer: @unchecked Sendable {
         guard bytesRead > 0 else { return }
 
         let rawData = Data(buffer[0..<bytesRead])
-        guard let rawString = String(data: rawData, encoding: .utf8),
-              let body = extractHTTPBody(from: rawString),
+        guard let rawString = String(data: rawData, encoding: .utf8) else {
+            sendErrorResponse(socket: socket, message: "不正なリクエスト")
+            return
+        }
+
+        // トークン検証 — 同一ユーザーの正規プロセスのみ受け付ける
+        guard validateToken(from: rawString) else {
+            logError("トークン検証失敗: 不正なリクエストをブロックしました")
+            sendUnauthorizedResponse(socket: socket)
+            return
+        }
+
+        guard let body = extractHTTPBody(from: rawString),
               let bodyData = body.data(using: .utf8),
               let request = try? JSONDecoder().decode(ApprovalRequest.self, from: bodyData) else {
             sendErrorResponse(socket: socket, message: "JSON パース失敗")
@@ -118,18 +138,55 @@ final class HTTPServer: @unchecked Sendable {
                 result = await appDelegate.handleApprovalRequest(request)
                 taskDone.signal()
             }
-            // タイムアウト付きで待機 — デッドロック防止
             if taskDone.wait(timeout: .now() + 130) == .timedOut {
                 result = ApprovalResponse(approved: false, message: "タイムアウト: ユーザーの応答がありませんでした")
             }
             done.signal()
         }
 
-        // クライアントスレッドもタイムアウト付きで待機
         if done.wait(timeout: .now() + 135) == .timedOut {
             result = ApprovalResponse(approved: false, message: "サーバータイムアウト")
         }
         sendJSONResponse(socket: socket, body: result)
+    }
+
+    // MARK: - Token validation
+
+    /// HTTP ヘッダから X-Guard-Token を取り出し、ファイルのトークンと比較する。
+    /// AppDelegate の @MainActor プロパティには触れず、ファイルから直接読む。
+    private func validateToken(from rawRequest: String) -> Bool {
+        let tokenPath = (NSHomeDirectory() as NSString)
+            .appendingPathComponent(".claude/.guard_token")
+        guard let storedToken = try? String(contentsOfFile: tokenPath, encoding: .utf8)
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+              !storedToken.isEmpty else {
+            // トークンファイルがない = Claude Guard 起動直後か異常状態 → 拒否
+            return false
+        }
+
+        let headerSection: String
+        if let range = rawRequest.range(of: "\r\n\r\n") {
+            headerSection = String(rawRequest[rawRequest.startIndex..<range.lowerBound])
+        } else {
+            headerSection = rawRequest
+        }
+
+        for line in headerSection.components(separatedBy: "\r\n") {
+            if line.lowercased().hasPrefix("x-guard-token:") {
+                let token = line.dropFirst("x-guard-token:".count)
+                    .trimmingCharacters(in: .whitespaces)
+                return constantTimeEqual(token, storedToken)
+            }
+        }
+        return false
+    }
+
+    /// タイミング攻撃を防ぐための定数時間文字列比較
+    private func constantTimeEqual(_ a: String, _ b: String) -> Bool {
+        let ab = a.utf8
+        let bb = b.utf8
+        guard ab.count == bb.count else { return false }
+        return zip(ab, bb).reduce(0 as UInt8) { $0 | ($1.0 ^ $1.1) } == 0
     }
 
     // MARK: - HTTP helpers
@@ -148,9 +205,13 @@ final class HTTPServer: @unchecked Sendable {
     }
 
     private func sendErrorResponse(socket: Int32, message: String) {
-        // JSONEncoder で安全にエンコード（文字列補間によるインジェクション防止）
         let payload = ApprovalResponse(approved: false, message: message)
         sendJSONResponse(socket: socket, body: payload)
+    }
+
+    private func sendUnauthorizedResponse(socket: Int32) {
+        let response = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        sendRaw(socket: socket, text: response)
     }
 
     private func sendRaw(socket: Int32, text: String) {
@@ -175,23 +236,23 @@ final class HTTPServer: @unchecked Sendable {
     }
 
     private func appendToLog(_ line: String) {
-        let path = "/tmp/claudeguard.error.log"
-        if let data = line.data(using: .utf8) {
-            if let handle = FileHandle(forWritingAtPath: path) {
-                handle.seekToEndOfFile()
-                handle.write(data)
-                handle.closeFile()
-            } else {
-                try? data.write(to: URL(fileURLWithPath: path))
-            }
+        guard let data = line.data(using: .utf8) else { return }
+        if let handle = FileHandle(forWritingAtPath: logPath) {
+            handle.seekToEndOfFile()
+            handle.write(data)
+            handle.closeFile()
+        } else {
+            try? data.write(to: URL(fileURLWithPath: logPath))
         }
     }
 
     private func showPortError(_ errNo: Int32) {
         DispatchQueue.main.async {
+            let logHint = (NSHomeDirectory() as NSString)
+                .appendingPathComponent("Library/Logs/ClaudeGuard/guard.log")
             let alert = NSAlert()
             alert.messageText = "Claude Guard: ポートエラー"
-            alert.informativeText = "ポート \(self.port) が使用できません（errno=\(errNo)）\n詳細: /tmp/claudeguard.error.log"
+            alert.informativeText = "ポート \(self.port) が使用できません（errno=\(errNo)）\n詳細: \(logHint)"
             alert.alertStyle = .critical
             alert.runModal()
         }

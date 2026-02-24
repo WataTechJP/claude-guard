@@ -10,17 +10,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let ollamaService = OllamaService()
     private var httpServer: HTTPServer?
 
+    /// 起動時に生成するランダムトークン。
+    /// pre_tool_use.py は ~/.claude/.guard_token から読み取り、
+    /// リクエストヘッダ X-Guard-Token に付与する。
+    private(set) var guardToken: String = ""
+
     // 一時停止フラグ — true のときダイアログをスキップして自動承認
     var isPaused: Bool = false
 
+    // MARK: - Lifecycle
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        setupGuardToken()
         setupStatusItem()
         startHTTPServer()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         httpServer?.stop()
+        removeGuardToken()
+    }
+
+    // MARK: - Guard Token
+
+    private func setupGuardToken() {
+        guardToken = UUID().uuidString
+        let tokenPath = (NSHomeDirectory() as NSString).appendingPathComponent(".claude/.guard_token")
+        let tokenDir = (tokenPath as NSString).deletingLastPathComponent
+
+        // ディレクトリ作成（存在しない場合）
+        try? FileManager.default.createDirectory(
+            atPath: tokenDir, withIntermediateDirectories: true, attributes: nil
+        )
+
+        // トークンをファイルに書き込み（パーミッション 0600 でオーナーのみ読み取り可）
+        guard let data = (guardToken + "\n").data(using: .utf8) else { return }
+        FileManager.default.createFile(
+            atPath: tokenPath,
+            contents: data,
+            attributes: [.posixPermissions: 0o600]
+        )
+    }
+
+    private func removeGuardToken() {
+        let tokenPath = (NSHomeDirectory() as NSString).appendingPathComponent(".claude/.guard_token")
+        try? FileManager.default.removeItem(atPath: tokenPath)
     }
 
     // MARK: - Status Item
@@ -44,7 +79,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func buildMenu() {
         let menu = NSMenu()
 
-        // タイトル + 状態
         let state = isPaused ? "Claude Guard（一時停止中）" : "Claude Guard（監視中）"
         let titleItem = NSMenuItem(title: state, action: nil, keyEquivalent: "")
         titleItem.isEnabled = false
@@ -52,7 +86,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(NSMenuItem.separator())
 
-        // 一時停止トグル
         let pauseTitle = isPaused ? "監視を再開する" : "一時停止する（全コマンドを自動承認）"
         let pauseItem = NSMenuItem(title: pauseTitle, action: #selector(togglePause), keyEquivalent: "p")
         pauseItem.target = self
@@ -60,7 +93,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(NSMenuItem.separator())
 
-        // 履歴
         let historyHeader = NSMenuItem(title: "最近の承認履歴:", action: nil, keyEquivalent: "")
         historyHeader.isEnabled = false
         menu.addItem(historyHeader)
@@ -114,7 +146,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Approval
 
     func handleApprovalRequest(_ request: ApprovalRequest) async -> ApprovalResponse {
-        // 一時停止中はダイアログなしで自動承認
         if isPaused {
             addHistory(CommandHistoryEntry(command: request.command, outcome: .approved, timestamp: Date()))
             buildMenu()
@@ -134,7 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if approved {
             return ApprovalResponse(approved: true)
         } else {
-            return ApprovalResponse(approved: false, message: "ユーザーによって拒否されました: \(request.command)")
+            return ApprovalResponse(approved: false, message: "ユーザーによって拒否されました")
         }
     }
 
@@ -146,7 +177,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.informativeText = "コマンド: \(request.command)\n実行ディレクトリ: \(request.cwd)"
         alert.alertStyle = .warning
 
-        // Ollama 解説を scrollable NSTextView で表示（長文でも全部見える）
+        // Ollama 解説をスクロール可能な NSTextView で表示
         let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 440, height: 130))
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true

@@ -1,5 +1,23 @@
+# Swift build artifacts
 .build/
 *.xcodeproj/
+DerivedData/
+Package.resolved
+
+# Object files
 *.o
 *.d
-DerivedData/
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Editors
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Runtime secrets (never commit)
+.guard_token
